@@ -136,4 +136,8 @@ public class FeedMetricsService {
         meterRegistry.counter("feed.feed.delivery.path", "path", deliveryPath)
                 .increment();
     }
+
+    public void recordCacheMutation(String action){
+        meterRegistry.counter("feed.feed.cache.mutations" , "action",action).increment();
+    }
 }
