@@ -34,4 +34,6 @@ public interface PostRepository extends JpaRepository<Post, String> {
             @Param("createdAt")     Instant instant,
             @Param("postId")        String postId,
             Pageable pageable);
+
+    long countByAuthorIdIn(Collection<String> authorIds);
 }
