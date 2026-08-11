@@ -10,4 +10,6 @@ public interface FeedCacheService {
     public static int DEFAULT_PAGE_SIZE = 5;
 
     Optional<TimelinePageResponse> getHomeFeed(String userId);
+
+    void cacheHomeFeed(TimelinePageResponse homeFeed);
 }
