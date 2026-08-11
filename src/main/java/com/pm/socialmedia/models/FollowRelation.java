@@ -2,11 +2,13 @@ package com.pm.socialmedia.models;
 
 import jakarta.persistence.*;
 import lombok.AccessLevel;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 @Entity
 @Table(name = "follow_relations")
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
+@Getter
 public class FollowRelation {
     @EmbeddedId
     private FollowRelationId id;
