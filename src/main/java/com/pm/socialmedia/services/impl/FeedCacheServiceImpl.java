@@ -27,7 +27,7 @@ public class FeedCacheServiceImpl implements FeedCacheService {
     @Override
     public Optional<TimelinePageResponse> getHomeFeed(String userId) {
         try {
-            String payload = redisTemplate.opsForValue().get(homeFeedKey(userId));
+            String payload = redisTemplate.opsForValue().get(createHomeFeedKey(userId));
 
             if(payload != null) {
                 return Optional.of(objectMapper.readValue(payload, TimelinePageResponse.class));
@@ -41,20 +41,21 @@ public class FeedCacheServiceImpl implements FeedCacheService {
 
     }
 
-    private String homeFeedKey(String userId) {
-        return "home:feed:" + userId;
-    }
-
-    private void cacheHomeFeed(TimelinePageResponse homeFeed) {
+    public void cacheHomeFeed(TimelinePageResponse homeFeed) {
         metricsService.recordCacheMutation("cache_home_page");
 
         try{
             String payload = objectMapper.writeValueAsString(homeFeed);
-            String redisKey = homeFeedKey(homeFeed.timeLineOwnerId());
+            String redisKey = createHomeFeedKey(homeFeed.timeLineOwnerId());
 
             redisTemplate.opsForValue().set(redisKey, payload , HOME_FEED_TTL);
         }catch (Exception e) {
             log.info("Error while caching home feed for {}, {}", homeFeed.timeLineOwnerId(), e.getMessage());
         }
+    }
+
+
+    private String createHomeFeedKey(String userId) {
+        return "home:feed:" + userId;
     }
 }
