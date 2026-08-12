@@ -17,9 +17,10 @@ import java.util.Set;
 @Repository
 public interface PostRepository extends JpaRepository<Post, String> {
     @EntityGraph(attributePaths = "author")
-    List<Post> findByAuthorIdInOrderByCreatedAtDescIdDesc(
-            Collection<String> authorIds , Pageable pageable);
+    List<Post> findByAuthorIdInOrderByCreatedAtDescIdDesc(Collection<String> authorIds , Pageable pageable);
 
+    @EntityGraph(attributePaths = "author")
+    List<Post> findByAuthorIdOrderByCreatedAtDescIdDesc(String authorId , Pageable pageable);
 
     @EntityGraph(attributePaths = "author")
     @Query("""
@@ -33,7 +34,26 @@ public interface PostRepository extends JpaRepository<Post, String> {
             @Param("authorIds")     Collection<String> normalAuthorIds,
             @Param("createdAt")     Instant instant,
             @Param("postId")        String postId,
+            Pageable pageable
+    );
+
+
+
+    @EntityGraph(attributePaths = "author")
+    @Query("""
+        select p from Post p
+            where p.author.id = :authorId
+                and (p.createdAt < :createdAt
+                    or (p.createdAt = :createdAt and p.id < :postId))
+                        order by p.createdAt desc, p.id desc
+    """)
+    List<Post> findUserFeedPageAfterCursor(
+            @Param("authorId") String authorId,
+            @Param("createdAt") Instant createdAt,
+            @Param("postId") String postId,
             Pageable pageable);
 
     long countByAuthorIdIn(Collection<String> authorIds);
+
+    long countByAuthorId(String userId);
 }
