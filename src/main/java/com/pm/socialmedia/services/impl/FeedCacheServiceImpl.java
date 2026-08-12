@@ -54,6 +54,16 @@ public class FeedCacheServiceImpl implements FeedCacheService {
         }
     }
 
+    @Override
+    public void evictHomeFeed(String followerId) {
+        try{
+            redisTemplate.delete(createHomeFeedKey(followerId));
+            metricsService.recordCacheMutation("evict_home_page");
+        }catch (Exception e) {
+            log.info("Error while removing cached home feed for user with id {}, {}", followerId, e.getMessage());
+        }
+    }
+
 
     private String createHomeFeedKey(String userId) {
         return "home:feed:" + userId;

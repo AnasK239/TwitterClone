@@ -12,4 +12,6 @@ public interface FeedCacheService {
     Optional<TimelinePageResponse> getHomeFeed(String userId);
 
     void cacheHomeFeed(TimelinePageResponse homeFeed);
+
+    void evictHomeFeed(String followerId);
 }
