@@ -1,23 +1,25 @@
 package com.pm.socialmedia.services.impl;
 
-import com.pm.socialmedia.dto.FeedItemResponse;
-import com.pm.socialmedia.dto.TimeLineMode;
-import com.pm.socialmedia.dto.TimelinePageResponse;
-import com.pm.socialmedia.models.FollowRelation;
-import com.pm.socialmedia.models.Post;
-import com.pm.socialmedia.models.UserProfile;
+import com.pm.socialmedia.dto.*;
+import com.pm.socialmedia.models.*;
 import com.pm.socialmedia.repository.FollowRelationRepository;
+import com.pm.socialmedia.repository.PostCreationRequestRepository;
 import com.pm.socialmedia.repository.PostRepository;
 import com.pm.socialmedia.repository.UserProfileRepository;
 import com.pm.socialmedia.services.FeedCacheService;
 import com.pm.socialmedia.services.FeedService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
@@ -38,7 +40,7 @@ public class FeedServiceImpl implements FeedService {
     private final UserProfileRepository userProfileRepository;
     private final FollowRelationRepository followRelationRepository;
     private final PostRepository postRepository;
-
+    private final PostCreationRequestRepository postCreationRequestRepository;
 
     @Override
     public TimelinePageResponse getHomeFeed(String userId, String cursor, int limit) {
@@ -80,6 +82,311 @@ public class FeedServiceImpl implements FeedService {
             metricsService.recordServiceError("get_home_feed" , e.getStatusCode().toString());
             throw  e;
         }
+    }
+
+    @Override
+    public TimelinePageResponse getUserFeed(String userId, String cursor, int limit) {
+        long startTimeNanos = metricsService.startTimer();
+        int pageSize = normalizedLimit(limit);
+
+        metricsService.recordUserFeedRequestedPageSize(limit , pageSize);
+
+        try{
+            UserProfile user = userProfileRepository.findById(userId).orElseThrow(
+                    () -> new ResponseStatusException(HttpStatus.NOT_FOUND , "User not found")
+            );
+
+            FeedCursorCodec.FeedCursor pageCursor = FeedCursorCodec.parseCursor(cursor);
+            List<Post> userPosts = fetchUserFeedPosts(userId , pageCursor , pageSize+1);
+
+            int totalItems = Math.toIntExact(postRepository.countByAuthorId(userId));
+            TimelinePageResponse response = buildTimeLinePage(
+                    userId, TimeLineMode.USER_TIMELINE, userPosts, totalItems , pageSize
+            );
+
+            metricsService.recordUserFeedRequest(startTimeNanos, response.nextCursor() != null ,
+                    response.feedItems().size()
+            );
+
+            return response;
+
+        }catch (ResponseStatusException e){
+            metricsService.recordServiceError("get_user_feed" , e.getStatusCode().toString());
+            throw e;
+        }
+    }
+
+    @Override
+    public List<UserProfileResponse> getUsers() {
+        return userProfileRepository.findAll(Sort.by("id")).stream()
+                .map(this::toUserProfileResponse)
+                .toList();
+    }
+
+    @Override
+    public FollowingResponse getFollowing(String followerId) {
+        userProfileRepository.findById(followerId).orElseThrow(
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND , "User not found")
+        );
+
+        List<String> targetUserIds = followRelationRepository.findByFollowerId(followerId).stream()
+                .map(fr -> fr.getTargetUser().getId())
+                .toList();
+
+        return FollowingResponse.builder()
+                .followerId(followerId)
+                .targetUserIds(targetUserIds)
+                .totalFollowing(targetUserIds.size())
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public FollowResponse follow(String followerId, String targetUserId) {
+        long startTimeNanos = metricsService.startTimer();
+        try{
+            validateFollowRequest(followerId, targetUserId);
+            UserProfile follower = userProfileRepository.findById(followerId).orElseThrow(
+                    () -> new ResponseStatusException(HttpStatus.NOT_FOUND , "User not found")
+            );
+            UserProfile targetUser = userProfileRepository.findById(targetUserId).orElseThrow(
+                    () -> new ResponseStatusException(HttpStatus.NOT_FOUND , "Target User not found")
+            );
+
+            FollowRelationId followRelationId = new FollowRelationId(followerId , targetUser.getId());
+
+            boolean createdRelation = false;
+
+            if(!followRelationRepository.existsById(followRelationId)){
+                followRelationRepository.save(new FollowRelation(follower , targetUser));
+                createdRelation = true;
+            }
+
+            int totalFollowing = Math.toIntExact(followRelationRepository.countByFollowerId(followerId));
+
+            cacheService.evictHomeFeed(followerId);
+            metricsService.recordFollowRequest(startTimeNanos , "Follow" , createdRelation);
+
+            return FollowResponse.builder()
+                    .followerId(followerId)
+                    .targetUserId(targetUser.getId())
+                    .isFollowing(true)
+                    .totalFollowing(totalFollowing)
+                    .build();
+
+        }catch (ResponseStatusException e){
+            metricsService.recordServiceError("follow" , e.getStatusCode().toString());
+            throw e;
+        }
+    }
+
+    @Override
+    @Transactional
+    public FollowResponse unfollow(String followerId, String targetUserId) {
+        long startTimeNanos = metricsService.startTimer();
+        try{
+            validateFollowRequest(followerId, targetUserId);
+
+            UserProfile follower = userProfileRepository.findById(followerId).orElseThrow(
+                    () -> new ResponseStatusException(HttpStatus.NOT_FOUND , "User not found")
+            );
+            UserProfile targetUser = userProfileRepository.findById(targetUserId).orElseThrow(
+                    () -> new ResponseStatusException(HttpStatus.NOT_FOUND , "Target User not found")
+            );
+
+            FollowRelationId followRelationId = new FollowRelationId(followerId , targetUser.getId());
+
+            boolean relationExists = followRelationRepository.existsById(followRelationId);
+
+            if(relationExists){
+                followRelationRepository.deleteById(followRelationId);
+                cacheService.evictHomeFeed(followerId);
+                metricsService.recordFollowRequest(startTimeNanos , "Unfollow" , relationExists);
+            }else{
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND , "User already unfollowed");
+            }
+
+            int totalFollowing = Math.toIntExact(followRelationRepository.countByFollowerId(followerId));
+
+            return FollowResponse.builder()
+                    .followerId(followerId)
+                    .targetUserId(targetUser.getId())
+                    .isFollowing(false)
+                    .totalFollowing(totalFollowing)
+                    .build();
+
+        }catch (ResponseStatusException e){
+            metricsService.recordServiceError("unfollow" , e.getStatusCode().toString());
+            throw e;
+        }
+    }
+
+    @Override
+    @Transactional
+    public PostResponse createPost(String authorId, String content, String idempotencyKey) {
+        long startTimeNanos = metricsService.startTimer();
+        UserProfile author = userProfileRepository.findById(authorId).orElseThrow(
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND , "User not found")
+        );
+
+        String authorType = author.isHotUser() ? "hot" : "normal";
+        String normalizedContent = content.trim();
+
+        try{
+            String requestHash = hashCreatePostRequest(authorId , normalizedContent);
+
+            IdempotencyPostAttempt attempt = resolveCreatePostAttempt(
+                    authorId , idempotencyKey , requestHash
+            );
+
+            if(attempt.replayedResponse.isPresent()){
+                metricsService.recordPostCreation(startTimeNanos , authorType , "replayed response");
+                return attempt.replayedResponse.get();
+            }
+
+            if(attempt.isProgress()){
+                metricsService.recordPostCreation(startTimeNanos , authorType , "in_progress");
+                throw new ResponseStatusException(HttpStatus.CONFLICT , "Post creation already in progress");
+            }
+
+            Post post = postRepository.save(new Post(
+                    UUID.randomUUID().toString(),
+                    author,
+                    normalizedContent
+            ));
+
+
+        }catch (ResponseStatusException e){
+
+        }
+    }
+
+    private IdempotencyPostAttempt resolveCreatePostAttempt(String authorId, String idempotencyKey, String requestHash) {
+        Optional<PostCreationRequest> existingRequest =
+                postCreationRequestRepository.findByUserIdAndIdempotencyKey(authorId, idempotencyKey);
+
+        if(existingRequest.isPresent()){
+            return handleExistingCreatePostRequest(existingRequest.get() , requestHash);
+        }
+
+        try{
+            PostCreationRequest request = new PostCreationRequest(authorId , idempotencyKey , requestHash);
+            postCreationRequestRepository.saveAndFlush(request);
+            return new IdempotencyPostAttempt(
+                    Optional.of(request),
+                    Optional.empty(),
+                    false
+            );
+
+        } catch (DataIntegrityViolationException e){
+            PostCreationRequest existingRecord = postCreationRequestRepository
+                    .findByUserIdAndIdempotencyKey(authorId , idempotencyKey)
+                    .orElseThrow(()-> e);
+
+            return handleExistingCreatePostRequest(existingRecord , requestHash);
+        }
+    }
+
+    private IdempotencyPostAttempt handleExistingCreatePostRequest(PostCreationRequest existingRecord, String requestHash) {
+        PostCreationRequest validatedRecord = validateAndReuseCreatePostRequest(existingRecord , requestHash);
+
+        return switch(validatedRecord.getStatus()){
+            case SUCCESSFUL -> new IdempotencyPostAttempt(
+                    Optional.empty(),
+                    Optional.of( getPost(validatedRecord.getPostId()) ),
+                    false
+            );
+
+            case IN_PROGRESS -> new IdempotencyPostAttempt(
+                    Optional.empty(),
+                    Optional.empty(),
+                    true
+            );
+        };
+    }
+
+    private PostResponse getPost(String postId) {
+        return postRepository.findById(postId)
+                .map(this::toPostResponse)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
+    }
+
+    private PostResponse toPostResponse(Post post) {
+        UserProfile author = post.getAuthor();
+        return PostResponse.builder()
+                .id(post.getId())
+                .authorId(author.getId())
+                .authorName(author.getName())
+                .authorHandle(author.getHandle())
+                .postContent(post.getContent())
+                .createdAt(post.getCreatedAt())
+                .build();
+    }
+
+    private PostCreationRequest validateAndReuseCreatePostRequest(PostCreationRequest existingRecord, String requestHash) {
+        if(!existingRecord.getRequestHash().equals(requestHash)){
+            throw new ResponseStatusException(HttpStatus.CONFLICT , "Idempotency key already used for a different request");
+        }
+        return existingRecord;
+    }
+
+    private String hashCreatePostRequest(String authorId, String normalizedContent) {
+        MessageDigest digest;
+        try{
+            digest = MessageDigest.getInstance("SHA-256");
+        }catch (NoSuchAlgorithmException e){
+            throw new IllegalStateException("SHA-256 algorithm not available" , e);
+        }
+
+        byte[] hash = digest.digest((authorId + "\n" + normalizedContent).getBytes(StandardCharsets.UTF_8));
+        StringBuilder builder = new StringBuilder(hash.length * 2);
+        for(byte hashByte : hash){
+            builder.append(String.format("%02x", hashByte));
+        }
+        return builder.toString();
+    }
+
+    private void validateFollowRequest(String followerId , String targetUserId) {
+        if(followerId.equals(targetUserId)){
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST , "Users cannot follow themselves");
+        }
+    }
+    private UserProfileResponse toUserProfileResponse(UserProfile userProfile) {
+        return  UserProfileResponse.builder()
+                .id(userProfile.getId())
+                .handle(userProfile.getHandle())
+                .name(userProfile.getName())
+                .bio(userProfile.getBio())
+                .isHotUser(userProfile.isHotUser())
+                .build();
+    }
+
+    private TimelinePageResponse buildTimeLinePage(String timeLineOwnerId, TimeLineMode mode, List<Post> userPosts, int totalItems, int pageSize) {
+
+        boolean hasMore = userPosts.size() > pageSize;
+        List<Post> pagePosts = hasMore ? userPosts.subList(0, pageSize) : userPosts;
+
+        List<FeedItemResponse> pageItems = pagePosts.stream()
+                .map(post -> toFeedItem(post , timeLineOwnerId ,  Set.of(timeLineOwnerId)))
+                .toList();
+
+        String nextCursor = hasMore && !pageItems.isEmpty()
+                ? FeedCursorCodec.encodeItem(pageItems.get(pageItems.size()-1)) : null;
+
+        return new TimelinePageResponse(timeLineOwnerId, mode , totalItems , pageItems , nextCursor);
+    }
+
+    private List<Post> fetchUserFeedPosts(String userId, FeedCursorCodec.FeedCursor pageCursor, int pageSize) {
+        PageRequest pageRequest = PageRequest.of(0 , pageSize);
+
+        if(pageCursor == null){
+            return postRepository.findByAuthorIdOrderByCreatedAtDescIdDesc(userId, pageRequest);
+        }
+
+        return  postRepository.findUserFeedPageAfterCursor(userId , pageCursor.createdAt()
+                        , pageCursor.postId()
+                        , pageRequest
+                );
     }
 
     private TimelinePageResponse mergeHomeFeedSlices(String userId, int totalItems,
@@ -343,6 +650,8 @@ public class FeedServiceImpl implements FeedService {
         return Math.min(limit, 20);
     }
 
+    private record IdempotencyPostAttempt(Optional<PostCreationRequest> requestRecord ,
+                                          Optional<PostResponse> replayedResponse , boolean isProgress){}
     private record VisibleAuthors(Set<String> allAuthorIds , Set<String> hotAuthorIds , Set<String> normalAuthorIds){ }
     private record FeedSlice(List<FeedItemResponse> items , boolean hasMore){}
     private record NormalFeedSlice(FeedSlice slice , String cacheOutcome){}

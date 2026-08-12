@@ -140,4 +140,20 @@ public class FeedMetricsService {
     public void recordCacheMutation(String action){
         meterRegistry.counter("feed.feed.cache.mutations" , "action",action).increment();
     }
+
+    public void recordPostCreation(long startTimeNanos , String authorType , String idempotencyOutcome){
+        Timer.builder("feed.feed.posts.create.latency")
+                .description("Timer to record post creation latency")
+                .tag("author_type", authorType)
+                .tag("idempotency_outcome", idempotencyOutcome)
+                .register(meterRegistry)
+                .record(System.nanoTime() - startTimeNanos , TimeUnit.NANOSECONDS);
+
+        Counter.builder("feed.posts.create.requests")
+                .description("Amount of post creation requests")
+                .tag("author_type", authorType)
+                .tag("idempotency_outcome" , idempotencyOutcome)
+                .register(meterRegistry)
+                .increment();
+    }
 }
