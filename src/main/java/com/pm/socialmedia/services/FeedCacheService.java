@@ -1,5 +1,6 @@
 package com.pm.socialmedia.services;
 
+import com.pm.socialmedia.dto.FeedItemResponse;
 import com.pm.socialmedia.dto.TimelinePageResponse;
 import org.springframework.stereotype.Service;
 
@@ -14,4 +15,6 @@ public interface FeedCacheService {
     void cacheHomeFeed(TimelinePageResponse homeFeed);
 
     void evictHomeFeed(String followerId);
+
+    void prependToHomeFeed(String viewerId, FeedItemResponse item);
 }

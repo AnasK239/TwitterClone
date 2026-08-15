@@ -156,4 +156,12 @@ public class FeedMetricsService {
                 .register(meterRegistry)
                 .increment();
     }
+
+    public void recordAsyncWorkerRetry(String operationName) {
+        meterRegistry.counter("feed.feed.async.worker.retries" , "operation", operationName).increment();
+    }
+
+    public void recordAsyncWorkerDeadLetter(String operationName) {
+        meterRegistry.counter("feed.feed.async.worker.dead_letter" , "operation", operationName).increment();
+    }
 }

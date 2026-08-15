@@ -1,5 +1,6 @@
 package com.pm.socialmedia.services.impl;
 
+import com.pm.socialmedia.dto.FeedItemResponse;
 import com.pm.socialmedia.dto.TimelinePageResponse;
 import com.pm.socialmedia.services.FeedCacheService;
 import lombok.RequiredArgsConstructor;
@@ -9,6 +10,8 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 @Service
@@ -61,6 +64,49 @@ public class FeedCacheServiceImpl implements FeedCacheService {
             metricsService.recordCacheMutation("evict_home_page");
         }catch (Exception e) {
             log.info("Error while removing cached home feed for user with id {}, {}", followerId, e.getMessage());
+        }
+    }
+
+    @Override
+    public void prependToHomeFeed(String userId, FeedItemResponse item) {
+        try{
+            Optional<TimelinePageResponse> cachedFeed = getHomeFeed(userId);
+            if(cachedFeed.isEmpty()) {
+                return;
+            }
+
+            TimelinePageResponse existingFeed = cachedFeed.get();
+
+            List<FeedItemResponse> updatedFeedItems = new ArrayList<>();
+            updatedFeedItems.add(item);
+
+            existingFeed.feedItems().stream()
+                    .filter(existingItem -> !existingItem.postId().equals(item.postId()))
+                    .forEach(updatedFeedItems::add);
+
+            if(updatedFeedItems.size() > DEFAULT_PAGE_SIZE) {
+                updatedFeedItems = updatedFeedItems.subList(0, DEFAULT_PAGE_SIZE);
+            }
+
+            String nextFeedCursor =
+                    (existingFeed.totalItems() + 1 > updatedFeedItems.size() && !updatedFeedItems.isEmpty())
+                            ? FeedCursorCodec.encodeItem(updatedFeedItems.get(updatedFeedItems.size() - 1))
+                            : null;
+
+            cacheHomeFeed(TimelinePageResponse.builder()
+                            .feedItems(updatedFeedItems)
+                            .timeLineOwnerId(existingFeed.timeLineOwnerId())
+                            .mode(existingFeed.mode())
+                            .totalItems(existingFeed.totalItems() + 1)
+                            .nextCursor(nextFeedCursor)
+                            .build()
+            );
+
+            metricsService.recordCacheMutation("prepend");
+
+        } catch (Exception e) {
+            log.info("Error prepending home feed for {}, {}", userId, e.getMessage());
+            e.printStackTrace();
         }
     }
 
