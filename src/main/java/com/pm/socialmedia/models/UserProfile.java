@@ -14,7 +14,6 @@ import lombok.Setter;
 @AllArgsConstructor
 public class UserProfile {
     @Id
-    @GeneratedValue(strategy = GenerationType.AUTO)
     private String id;
 
     @Column(nullable = false , unique = true)

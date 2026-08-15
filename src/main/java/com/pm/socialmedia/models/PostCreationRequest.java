@@ -12,10 +12,8 @@ import java.time.Instant;
     uniqueConstraints = @UniqueConstraint(
             name = "uk_post_creation_user_key", columnNames = {"user_id" , "idempotency_key"}
     )
-    
 )
 @Getter
-@Setter
 @NoArgsConstructor
 public class PostCreationRequest {
     @Id
@@ -63,7 +61,7 @@ public class PostCreationRequest {
         updatedAt = Instant.now();
     }
 
-    public void markAsSuccessful() {
+    public void markAsSuccessful(String postId) {
         this.postId = postId;
         this.status = PostCreationStatus.SUCCESSFUL;
         this.updatedAt = Instant.now();
