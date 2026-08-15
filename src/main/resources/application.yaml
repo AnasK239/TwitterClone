@@ -2,6 +2,10 @@
 spring:
   application:
     name: SocialMedia
+  task:
+    scheduling:
+      pool:
+        size: 3
 
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5000/SocialMedia}
@@ -23,18 +27,27 @@ SocialFeed:
   async:
     enabled: true
 
-  stream:
-    key: feed:events
+    stream:
+      key: feed:events
 
-  consumer:
-    group: feed-workers
-    name: worker-1
-    max-processing-attempts: 5
-    dlq-stream-key: feed:events:dlq
-    reclaim-enabled: true
-    reclaims-fixed-delay-ms: 5000
-    reclaim-idle-ms: 30000
-    reclaim-batch-size: 50
+    publisher:
+      batch-size: 100
+      max-attempts: 10
+      fixed-delay-ms: 1000
+
+
+    consumer:
+      group: feed-workers
+      name: worker-1
+      max-processing-attempts: 5
+      dlq-stream-key: feed:events:dlq
+      reclaim-enabled: true
+      reclaim-fixed-delay-ms: 5000
+      reclaim-idle-ms: 30000
+      reclaim-batch-size: 50
+      batch-size: 100
+      fixed-delay-ms: 1000
+      recover-fixed-delay-ms: 5000
 
 management:
   endpoints:
