@@ -7,6 +7,7 @@ import com.pm.socialmedia.repository.PostCreationRequestRepository;
 import com.pm.socialmedia.repository.PostRepository;
 import com.pm.socialmedia.repository.UserProfileRepository;
 import com.pm.socialmedia.services.FeedCacheService;
+import com.pm.socialmedia.services.FeedEventOutboxService;
 import com.pm.socialmedia.services.FeedService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -41,6 +42,7 @@ public class FeedServiceImpl implements FeedService {
     private final FollowRelationRepository followRelationRepository;
     private final PostRepository postRepository;
     private final PostCreationRequestRepository postCreationRequestRepository;
+    private final FeedEventOutboxService feedEventOutboxService;
 
     @Override
     public TimelinePageResponse getHomeFeed(String userId, String cursor, int limit) {
@@ -255,10 +257,67 @@ public class FeedServiceImpl implements FeedService {
                     normalizedContent
             ));
 
+            feedEventOutboxService.enqueuePostCreated(post);
+
+            attempt.requestRecord().orElseThrow().markAsSuccessful(post.getId());
+
+            metricsService.recordPostCreation(startTimeNanos , authorType , "new");
+
+            return toPostResponse(post);
 
         }catch (ResponseStatusException e){
+            if(e.getStatusCode().equals(HttpStatus.CONFLICT)
+            && e.getReason() != null
+            && e.getReason().contains("Idempotency Key")
+            ){
+                metricsService.recordPostCreation(startTimeNanos , authorType , "conflict");
+            }
 
+            metricsService.recordServiceError("create_post" , e.getStatusCode().toString());
+            throw e;
         }
+    }
+
+
+    @Override
+    @Transactional
+    public void processPostCreatedEvent(String postId) {
+        Post post = postRepository.findById(postId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND , "Post not found for async propagation"));
+
+        applyDeliveryStrategy(post);
+
+    }
+
+    private void applyDeliveryStrategy(Post post) {
+        if(post.getAuthor().isHotUser()){
+            metricsService.recordDeliveryPath("hybrid_pull");
+            return;
+        }
+
+        metricsService.recordDeliveryPath("fan_out_on_write");
+        String postAuthorId = post.getAuthor().getId();
+
+        for (String viewerId : getAffectedViewerIds(postAuthorId)) {
+
+            Optional<UserProfile> viewerProfile = userProfileRepository.findById(viewerId);
+            if (viewerProfile.isPresent()) {
+
+                Set<String> visibleAuthorIds = getVisibleAuthors(viewerProfile.get()).allAuthorIds;
+                FeedItemResponse item = toFeedItem(post, viewerId , visibleAuthorIds);
+                cacheService.prependToHomeFeed(viewerId , item);
+            }
+        }
+
+    }
+
+    private Set<String> getAffectedViewerIds(String authorId) {
+        Set<String> viewerIds = new TreeSet<>();
+        viewerIds.add(authorId);
+        followRelationRepository.findByTargetUserId(authorId)
+                .forEach(followRelation -> viewerIds.add(followRelation.getFollower().getId()));
+
+        return viewerIds;
     }
 
     private IdempotencyPostAttempt resolveCreatePostAttempt(String authorId, String idempotencyKey, String requestHash) {
@@ -305,11 +364,13 @@ public class FeedServiceImpl implements FeedService {
         };
     }
 
-    private PostResponse getPost(String postId) {
+    public PostResponse getPost(String postId) {
         return postRepository.findById(postId)
                 .map(this::toPostResponse)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
     }
+
+
 
     private PostResponse toPostResponse(Post post) {
         UserProfile author = post.getAuthor();

@@ -19,5 +19,9 @@ public interface FeedService {
 
     FollowResponse unfollow(String followerId, String userId);
 
-    PostResponse createPost(@NotBlank String s, @NotBlank @Size(max = 300) String content, @NotBlank String s1);
+    PostResponse createPost(String authorId, String content, String idempotencyKey);
+
+    PostResponse getPost(String postId);
+
+    void processPostCreatedEvent(String postId);
 }
